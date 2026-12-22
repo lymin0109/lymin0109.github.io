@@ -28,141 +28,49 @@
   }
   .lock-card {
     width: 100%;
-    max-width: 410px;
+    max-width: 380px;
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 16px;
-    padding: 32px 28px;
+    padding: 28px 24px;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
     text-align: center;
   }
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 12px;
-    border-radius: 999px;
-    background: rgba(56, 189, 248, 0.12);
-    color: var(--accent);
-    font-size: 12px;
-    font-weight: 600;
-    margin-bottom: 14px;
+  .spinner {
+    width: 32px;
+    height: 32px;
+    border: 3px solid rgba(56, 189, 248, 0.2);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    margin: 0 auto 14px;
+    animation: spin 0.75s linear infinite;
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
   }
   h1 {
-    margin: 0 0 8px;
-    font-size: 20px;
+    margin: 0 0 6px;
+    font-size: 17px;
     font-weight: 700;
-    letter-spacing: -0.02em;
-  }
-  p.sub {
-    margin: 0 0 24px;
-    font-size: 13px;
-    color: var(--muted);
-    line-height: 1.5;
-  }
-  .input-wrap {
-    position: relative;
-    margin-bottom: 14px;
-  }
-  input[type="password"] {
-    width: 100%;
-    padding: 13px 16px;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: rgba(15, 23, 42, 0.75);
-    color: var(--text);
-    font-size: 16px;
-    text-align: center;
-    letter-spacing: 0.18em;
-    outline: none;
-    transition: border-color 0.15s;
-  }
-  input[type="password"]:focus {
-    border-color: var(--accent);
-  }
-  .remember-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    font-size: 13px;
-    color: var(--muted);
-    margin-bottom: 20px;
-    cursor: pointer;
-    user-select: none;
-  }
-  button.unlock-btn {
-    width: 100%;
-    padding: 13px 18px;
-    border: none;
-    border-radius: 10px;
-    background: var(--accent);
-    color: #0f172a;
-    font-size: 15px;
-    font-weight: 700;
-    cursor: pointer;
-    transition: background 0.15s, opacity 0.15s;
-  }
-  button.unlock-btn:hover {
-    background: #7dd3fc;
-  }
-  button.unlock-btn:disabled {
-    opacity: 0.6;
-    cursor: wait;
   }
   .status-msg {
-    margin-top: 14px;
     font-size: 13px;
-    min-height: 20px;
     color: var(--muted);
   }
   .status-msg.err {
     color: var(--danger);
     font-weight: 600;
   }
-  .nav-links {
-    margin-top: 22px;
-    padding-top: 16px;
-    border-top: 1px solid var(--border);
-    display: flex;
-    justify-content: center;
-    gap: 14px;
-    font-size: 12px;
-  }
-  .nav-links a {
-    color: var(--muted);
-    text-decoration: none;
-  }
-  .nav-links a:hover {
-    color: var(--accent);
-  }
 </style>
 </head>
 <body>
   <div class="lock-card" id="lockCard">
-    <div class="badge">🔒 AES-256 / PBKDF2 암호화 보호됨 · FX SWAP · UST</div>
+    <div class="spinner" id="loadSpinner"></div>
     <h1>FX 스왑 & 미국채 금리 모니터</h1>
-    <p class="sub">암호화된 최신 스왑포인트, 북별 손익 및 미국채 금리 데이터를 실시간 복호화하여 열람합니다.</p>
-    <form id="unlockForm">
-      <div class="input-wrap">
-        <input type="password" id="pwInput" placeholder="비밀번호 입력" autocomplete="current-password" required autofocus>
-      </div>
-      <label class="remember-row">
-        <input type="checkbox" id="rememberChk" checked>
-        이 브라우저에서 비밀번호 기억하기 (자동 잠금해제)
-      </label>
-      <button type="submit" class="unlock-btn" id="unlockBtn">잠금 해제 및 열기</button>
-      <div class="status-msg" id="statusMsg"></div>
-    </form>
-    <div class="nav-links">
-      <a href="/">🏠 메인 포털</a>
-      <a href="/kbond/">📊 K-Bond 변환기</a>
-      <a href="/fxswap/">💱 FX 스왑 모니터</a>
-      <a href="/mspnl/">📈 RP·북 손익</a>
-    </div>
+    <div class="status-msg" id="statusMsg">실시간 데이터를 불러오는 중입니다...</div>
   </div>
 <script>
-const STORAGE_KEY = "agy_gh_dash_pw_v1";
+const DEFAULT_PW = "0602";
 
 async function agyDecryptBytes(b64Text, password) {
   const binStr = atob(b64Text.trim());
@@ -388,50 +296,18 @@ async function bootDashboard(pw) {
 }
 
 
-const form = document.getElementById("unlockForm");
-const pwInput = document.getElementById("pwInput");
-const rememberChk = document.getElementById("rememberChk");
-const unlockBtn = document.getElementById("unlockBtn");
-const statusMsg = document.getElementById("statusMsg");
-
-async function tryUnlock(pw, isAuto) {
-  unlockBtn.disabled = true;
-  statusMsg.className = "status-msg";
-  statusMsg.textContent = "실시간 암호화 데이터를 복호화하는 중입니다...";
+window.addEventListener("DOMContentLoaded", async () => {
+  const statusMsg = document.getElementById("statusMsg");
+  const spinner = document.getElementById("loadSpinner");
   try {
-    await bootDashboard(pw);
-    if (rememberChk.checked) {
-      try { localStorage.setItem(STORAGE_KEY, pw); } catch (e) {}
-    } else {
-      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
-    }
+    await bootDashboard(DEFAULT_PW);
   } catch (err) {
-    unlockBtn.disabled = false;
-    if (isAuto) {
-      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
-      statusMsg.textContent = "비밀번호를 입력해 주세요.";
-    } else {
+    if (spinner) spinner.style.display = "none";
+    if (statusMsg) {
       statusMsg.className = "status-msg err";
-      statusMsg.textContent = err && err.message ? err.message : "복호화 실패";
+      statusMsg.textContent = err && err.message ? err.message : "데이터 로드 실패 (새로고침 해주세요)";
     }
   }
-}
-
-form.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const pw = pwInput.value.trim();
-  if (!pw) return;
-  tryUnlock(pw, false);
-});
-
-window.addEventListener("DOMContentLoaded", () => {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      pwInput.value = saved;
-      tryUnlock(saved, true);
-    }
-  } catch (e) {}
 });
 </script>
 </body>
