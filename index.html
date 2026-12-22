@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market Trading Dashboards</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --card: #131b31;
+    --border: rgba(148, 163, 184, 0.18);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 20% 20%, #172554 0%, #0b1020 65%);
+    color: var(--text);
+    font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    padding: 24px;
+  }
+  .container {
+    width: 100%;
+    max-width: 780px;
+  }
+  .header {
+    text-align: center;
+    margin-bottom: 28px;
+  }
+  .header h1 {
+    margin: 0 0 8px;
+    font-size: 24px;
+    font-weight: 700;
+  }
+  .header p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 16px;
+  }
+  a.card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 24px;
+    color: var(--text);
+    text-decoration: none;
+    transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+  }
+  a.card:hover {
+    transform: translateY(-3px);
+    border-color: var(--accent);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.35);
+  }
+  .tag {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--accent);
+    background: rgba(56, 189, 248, 0.12);
+    padding: 4px 10px;
+    border-radius: 999px;
+    margin-bottom: 14px;
+    width: fit-content;
+  }
+  .card h2 {
+    margin: 0 0 8px;
+    font-size: 18px;
+  }
+  .card p {
+    margin: 0 0 18px;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .go {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+</style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>🔒 통합 트레이딩 대시보드 포털</h1>
+      <p>모든 데이터는 개인정보 비식별화 및 PBKDF2 / AES-256 암호화되어 보호됩니다.</p>
+    </div>
+    <div class="grid">
+      <a class="card" href="/kbond/">
+        <div>
+          <span class="tag">KRW BOND · 호가 변환</span>
+          <h2>K-Bond 호가 변환기</h2>
+          <p>장외 채권 실시간 호가·체결 요약, 등급·테너별 레벨 및 보유수익률(RV) 분석</p>
+        </div>
+        <div class="go">열기 →</div>
+      </a>
+      <a class="card" href="/fxswap/">
+        <div>
+          <span class="tag">FX SWAP · UST</span>
+          <h2>FX 스왑 & 미국채 모니터</h2>
+          <p>USD/KRW · JPY/KRW 스왑포인트, 북별 예상손익, FX운용부 가격 체크 및 미국채 금리</p>
+        </div>
+        <div class="go">열기 →</div>
+      </a>
+      <a class="card" href="/mspnl/">
+        <div>
+          <span class="tag">BOOK P&L · DV01</span>
+          <h2>RP · 북 손익/포지션 관리</h2>
+          <p>외화RP · Prop · ELS · S&T 북별 일일 예상손익, 선물 계약수 연동 DV01 및 일일보고</p>
+        </div>
+        <div class="go">열기 →</div>
+      </a>
+    </div>
+  </div>
+</body>
+</html>

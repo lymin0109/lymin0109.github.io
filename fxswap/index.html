@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FX 스왑 & 미국채 금리 모니터</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --card: #131b31;
+    --border: rgba(148, 163, 184, 0.18);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-hover: #0284c7;
+    --danger: #f43f5e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 20% 20%, #172554 0%, #0b1020 65%);
+    color: var(--text);
+    font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    padding: 20px;
+  }
+  .lock-card {
+    width: 100%;
+    max-width: 410px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 32px 28px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    text-align: center;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.12);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 14px;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  p.sub {
+    margin: 0 0 24px;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .input-wrap {
+    position: relative;
+    margin-bottom: 14px;
+  }
+  input[type="password"] {
+    width: 100%;
+    padding: 13px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.75);
+    color: var(--text);
+    font-size: 16px;
+    text-align: center;
+    letter-spacing: 0.18em;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  input[type="password"]:focus {
+    border-color: var(--accent);
+  }
+  .remember-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--muted);
+    margin-bottom: 20px;
+    cursor: pointer;
+    user-select: none;
+  }
+  button.unlock-btn {
+    width: 100%;
+    padding: 13px 18px;
+    border: none;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #0f172a;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, opacity 0.15s;
+  }
+  button.unlock-btn:hover {
+    background: #7dd3fc;
+  }
+  button.unlock-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+  .status-msg {
+    margin-top: 14px;
+    font-size: 13px;
+    min-height: 20px;
+    color: var(--muted);
+  }
+  .status-msg.err {
+    color: var(--danger);
+    font-weight: 600;
+  }
+  .nav-links {
+    margin-top: 22px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: center;
+    gap: 14px;
+    font-size: 12px;
+  }
+  .nav-links a {
+    color: var(--muted);
+    text-decoration: none;
+  }
+  .nav-links a:hover {
+    color: var(--accent);
+  }
+</style>
+</head>
+<body>
+  <div class="lock-card" id="lockCard">
+    <div class="badge">🔒 AES-256 / PBKDF2 암호화 보호됨 · FX SWAP · UST</div>
+    <h1>FX 스왑 & 미국채 금리 모니터</h1>
+    <p class="sub">암호화된 최신 스왑포인트, 북별 손익 및 미국채 금리 데이터를 복호화하여 열람합니다.</p>
+    <form id="unlockForm">
+      <div class="input-wrap">
+        <input type="password" id="pwInput" placeholder="비밀번호 입력" autocomplete="current-password" required autofocus>
+      </div>
+      <label class="remember-row">
+        <input type="checkbox" id="rememberChk" checked>
+        이 브라우저에서 비밀번호 기억하기 (자동 잠금해제)
+      </label>
+      <button type="submit" class="unlock-btn" id="unlockBtn">잠금 해제 및 열기</button>
+      <div class="status-msg" id="statusMsg"></div>
+    </form>
+    <div class="nav-links">
+      <a href="/">🏠 메인 포털</a>
+      <a href="/kbond/">📊 K-Bond 변환기</a>
+      <a href="/fxswap/">💱 FX 스왑 모니터</a>
+      <a href="/mspnl/">📈 RP·북 손익</a>
+    </div>
+  </div>
+<script>
+const STORAGE_KEY = "agy_gh_dash_pw_v1";
+
+async function agyDecryptBytes(b64Text, password) {
+  const binStr = atob(b64Text.trim());
+  const len = binStr.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
+  if (len < 68 || bytes[0] !== 65 || bytes[1] !== 71 || bytes[2] !== 89 || bytes[3] !== 49) {
+    throw new Error("유효하지 않은 암호화 데이터 형식입니다.");
+  }
+  const salt = bytes.slice(4, 20);
+  const iv = bytes.slice(20, 36);
+  const mac = bytes.slice(36, 68);
+  const ciphertext = bytes.slice(68);
+
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const mkBits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },
+    baseKey,
+    256
+  );
+
+  // Verify HMAC-SHA256
+  const hmacKey = await crypto.subtle.importKey("raw", mkBits, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const macInput = new Uint8Array(iv.length + ciphertext.length);
+  macInput.set(iv, 0);
+  macInput.set(ciphertext, iv.length);
+  const isValid = await crypto.subtle.verify("HMAC", hmacKey, mac, macInput);
+  if (!isValid) {
+    throw new Error("비밀번호가 올바르지 않습니다.");
+  }
+
+  if (ciphertext.length === 0) return new Uint8Array(0);
+
+  // Derive keystream via PBKDF2 (iterations=1)
+  const mkKey = await crypto.subtle.importKey("raw", mkBits, "PBKDF2", false, ["deriveBits"]);
+  const ksBits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: iv, iterations: 1, hash: "SHA-256" },
+    mkKey,
+    ciphertext.length * 8
+  );
+  const ks = new Uint8Array(ksBits);
+  const compressed = new Uint8Array(ciphertext.length);
+  for (let i = 0; i < ciphertext.length; i++) {
+    compressed[i] = ciphertext[i] ^ ks[i];
+  }
+
+  // Gunzip using DecompressionStream
+  const ds = new DecompressionStream("gzip");
+  const writer = ds.writable.getWriter();
+  writer.write(compressed);
+  writer.close();
+  const resp = new Response(ds.readable);
+  const ab = await resp.arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+async function agyDecryptText(b64Text, password) {
+  const rawBytes = await agyDecryptBytes(b64Text, password);
+  return new TextDecoder("utf-8").decode(rawBytes);
+}
+
+async function agyFetchAndDecryptText(url, password) {
+  const sep = url.includes("?") ? "&" : "?";
+  const resp = await fetch(url + sep + "_t=" + Date.now(), { cache: "no-store" });
+  if (!resp.ok) throw new Error("데이터 로드 실패 (" + resp.status + ")");
+  const b64 = await resp.text();
+  return await agyDecryptText(b64, password);
+}
+
+
+async function bootDashboard(pw) {
+  const [appHtml, bundleStr] = await Promise.all([
+    agyFetchAndDecryptText("./app.enc", pw),
+    agyFetchAndDecryptText("./latest.enc", pw)
+  ]);
+  const bundle = JSON.parse(bundleStr);
+  window.__FXSWAP_BUNDLE__ = bundle;
+  window.__AGY_PW__ = pw;
+  window.__AGY_DECRYPT_TEXT__ = agyFetchAndDecryptText;
+
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async function(input, init) {
+    const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+    const method = (init && init.method ? init.method : "GET").toUpperCase();
+    if (url.includes("/api/flows")) {
+      if (method === "POST" && init && init.body) {
+        try {
+          window.__FXSWAP_BUNDLE__.flows = JSON.parse(init.body);
+          localStorage.setItem("agy_fxswap_flows_override", init.body);
+        } catch (e) {}
+        return new Response(JSON.stringify({ status: "ok", ...(window.__FXSWAP_BUNDLE__.flows || {}) }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      try {
+        const localFlows = localStorage.getItem("agy_fxswap_flows_override");
+        if (localFlows) window.__FXSWAP_BUNDLE__.flows = JSON.parse(localFlows);
+      } catch (e) {}
+      return new Response(JSON.stringify(window.__FXSWAP_BUNDLE__.flows || {}), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url.includes("/api/latest") || url.includes("/api/refresh") || url.includes("fx_swap_latest.json")) {
+      try {
+        const freshStr = await window.__AGY_DECRYPT_TEXT__("./latest.enc", window.__AGY_PW__);
+        const freshBundle = JSON.parse(freshStr);
+        if (freshBundle && freshBundle.latest) window.__FXSWAP_BUNDLE__.latest = freshBundle.latest;
+      } catch (e) {}
+      return new Response(JSON.stringify(window.__FXSWAP_BUNDLE__.latest || {}), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return origFetch(input, init);
+  };
+
+  document.open();
+  document.write(appHtml);
+  document.close();
+}
+
+
+const form = document.getElementById("unlockForm");
+const pwInput = document.getElementById("pwInput");
+const rememberChk = document.getElementById("rememberChk");
+const unlockBtn = document.getElementById("unlockBtn");
+const statusMsg = document.getElementById("statusMsg");
+
+async function tryUnlock(pw, isAuto) {
+  unlockBtn.disabled = true;
+  statusMsg.className = "status-msg";
+  statusMsg.textContent = "암호화 데이터를 복호화하는 중입니다...";
+  try {
+    await bootDashboard(pw);
+    if (rememberChk.checked) {
+      try { localStorage.setItem(STORAGE_KEY, pw); } catch (e) {}
+    } else {
+      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+    }
+  } catch (err) {
+    unlockBtn.disabled = false;
+    if (isAuto) {
+      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+      statusMsg.textContent = "비밀번호를 입력해 주세요.";
+    } else {
+      statusMsg.className = "status-msg err";
+      statusMsg.textContent = err && err.message ? err.message : "복호화 실패";
+    }
+  }
+}
+
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const pw = pwInput.value.trim();
+  if (!pw) return;
+  tryUnlock(pw, false);
+});
+
+window.addEventListener("DOMContentLoaded", () => {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      pwInput.value = saved;
+      tryUnlock(saved, true);
+    }
+  } catch (e) {}
+});
+</script>
+</body>
+</html>
