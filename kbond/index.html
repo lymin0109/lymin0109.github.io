@@ -190,10 +190,7 @@ async function agyFetchAndDecryptText(url, password) {
   return await agyDecryptText(b64, password);
 }
 
-window.__AGY_TREE_CACHE__ = { ts: 0, map: {} };
-
 async function agyFetchLiveFileFromApi(fileName, authCfg, password) {
-  // Fetch the latest main branch tree from the private data repo with cache-busting (0s delay!)
   const headers = {
     "Authorization": "token " + authCfg.token,
     "Accept": "application/vnd.github+json",
@@ -206,7 +203,6 @@ async function agyFetchLiveFileFromApi(fileName, authCfg, password) {
   const entry = (treeJson.tree || []).find(item => item.path === fileName);
   if (!entry || !entry.sha) throw new Error("파일을 찾을 수 없습니다: " + fileName);
 
-  // Cache decrypted text by blob SHA so unchanged large files (like db.enc) are not re-downloaded!
   window.__AGY_BLOB_CACHE__ = window.__AGY_BLOB_CACHE__ || {};
   if (window.__AGY_BLOB_CACHE__[entry.sha]) {
     return window.__AGY_BLOB_CACHE__[entry.sha];
@@ -247,6 +243,77 @@ async function agyPutLiveFileToApi(fileName, plainText, authCfg, password) {
     headers,
     body: JSON.stringify(body)
   });
+}
+
+async function agyRenderDecryptedHtml(appHtml) {
+  // Replace DOM without document.open()/document.write() so corporate web security never appends /__about_~_blank__
+  try {
+    const cleanPath = window.location.pathname.replace(/\/__about_~_blank__.*$/, "/");
+    if (cleanPath !== window.location.pathname) {
+      window.history.replaceState(null, "", cleanPath);
+    }
+  } catch (e) {}
+
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(appHtml, "text/html");
+  if (doc.title) document.title = doc.title;
+  if (doc.documentElement && doc.documentElement.className) {
+    document.documentElement.className = doc.documentElement.className;
+  }
+
+  const extScripts = [];
+  for (const node of Array.from(doc.head.children)) {
+    if (node.tagName === "SCRIPT") {
+      if (node.src) extScripts.push(node);
+    } else if (node.tagName === "STYLE" || node.tagName === "LINK") {
+      document.head.appendChild(node.cloneNode(true));
+    }
+  }
+  for (const sNode of extScripts) {
+    await new Promise((resolve) => {
+      const s = document.createElement("script");
+      for (const attr of Array.from(sNode.attributes)) s.setAttribute(attr.name, attr.value);
+      s.onload = resolve;
+      s.onerror = resolve;
+      document.head.appendChild(s);
+    });
+  }
+
+  document.body.className = doc.body.className || "";
+  if (doc.body.getAttribute("style")) {
+    document.body.setAttribute("style", doc.body.getAttribute("style"));
+  } else {
+    document.body.removeAttribute("style");
+  }
+
+  const bodyScripts = [];
+  const bodyClone = doc.body.cloneNode(true);
+  for (const s of Array.from(bodyClone.querySelectorAll("script"))) {
+    bodyScripts.push(s);
+    s.remove();
+  }
+  document.body.innerHTML = bodyClone.innerHTML;
+
+  const allInlineScripts = [
+    ...Array.from(doc.head.querySelectorAll("script:not([src])")),
+    ...bodyScripts
+  ];
+  for (const sNode of allInlineScripts) {
+    if (sNode.src) {
+      await new Promise((resolve) => {
+        const s = document.createElement("script");
+        for (const attr of Array.from(sNode.attributes)) s.setAttribute(attr.name, attr.value);
+        s.onload = resolve;
+        s.onerror = resolve;
+        document.body.appendChild(s);
+      });
+    } else {
+      const s = document.createElement("script");
+      for (const attr of Array.from(sNode.attributes)) s.setAttribute(attr.name, attr.value);
+      s.textContent = sNode.textContent;
+      document.body.appendChild(s);
+    }
+  }
 }
 
 
@@ -293,9 +360,7 @@ async function bootDashboard(pw) {
     return origFetch(input, init);
   };
 
-  document.open();
-  document.write(appHtml);
-  document.close();
+  await agyRenderDecryptedHtml(appHtml);
 }
 
 
