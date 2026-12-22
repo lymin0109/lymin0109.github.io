@@ -12,7 +12,6 @@
     --text: #f1f5f9;
     --muted: #94a3b8;
     --accent: #38bdf8;
-    --accent-hover: #0284c7;
     --danger: #f43f5e;
   }
   * { box-sizing: border-box; }
@@ -143,7 +142,7 @@
   <div class="lock-card" id="lockCard">
     <div class="badge">🔒 AES-256 / PBKDF2 암호화 보호됨 · BOOK P&L · DV01</div>
     <h1>RP · 북 손익/포지션 관리 대시보드</h1>
-    <p class="sub">암호화된 북별 포지션, 선물 계약수 DV01 및 블룸버그 금리 데이터를 복호화하여 열람합니다.</p>
+    <p class="sub">암호화된 북별 포지션, 선물 계약수 DV01 및 블룸버그 금리 데이터를 실시간 복호화하여 열람합니다.</p>
     <form id="unlockForm">
       <div class="input-wrap">
         <input type="password" id="pwInput" placeholder="비밀번호 입력" autocomplete="current-password" required autofocus>
@@ -186,7 +185,6 @@ async function agyDecryptBytes(b64Text, password) {
     256
   );
 
-  // Verify HMAC-SHA256
   const hmacKey = await crypto.subtle.importKey("raw", mkBits, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   const macInput = new Uint8Array(iv.length + ciphertext.length);
   macInput.set(iv, 0);
@@ -198,7 +196,6 @@ async function agyDecryptBytes(b64Text, password) {
 
   if (ciphertext.length === 0) return new Uint8Array(0);
 
-  // Derive keystream via PBKDF2 (iterations=1)
   const mkKey = await crypto.subtle.importKey("raw", mkBits, "PBKDF2", false, ["deriveBits"]);
   const ksBits = await crypto.subtle.deriveBits(
     { name: "PBKDF2", salt: iv, iterations: 1, hash: "SHA-256" },
@@ -211,7 +208,6 @@ async function agyDecryptBytes(b64Text, password) {
     compressed[i] = ciphertext[i] ^ ks[i];
   }
 
-  // Gunzip using DecompressionStream
   const ds = new DecompressionStream("gzip");
   const writer = ds.writable.getWriter();
   writer.write(compressed);
@@ -219,6 +215,58 @@ async function agyDecryptBytes(b64Text, password) {
   const resp = new Response(ds.readable);
   const ab = await resp.arrayBuffer();
   return new Uint8Array(ab);
+}
+
+async function agyEncryptText(plainText, password) {
+  const rawBytes = new TextEncoder().encode(plainText);
+  const cs = new CompressionStream("gzip");
+  const writer = cs.writable.getWriter();
+  writer.write(rawBytes);
+  writer.close();
+  const compressed = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const mkBits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },
+    baseKey,
+    256
+  );
+
+  let ciphertext = new Uint8Array(0);
+  if (compressed.length > 0) {
+    const mkKey = await crypto.subtle.importKey("raw", mkBits, "PBKDF2", false, ["deriveBits"]);
+    const ksBits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt: iv, iterations: 1, hash: "SHA-256" },
+      mkKey,
+      compressed.length * 8
+    );
+    const ks = new Uint8Array(ksBits);
+    ciphertext = new Uint8Array(compressed.length);
+    for (let i = 0; i < compressed.length; i++) ciphertext[i] = compressed[i] ^ ks[i];
+  }
+
+  const hmacKey = await crypto.subtle.importKey("raw", mkBits, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const macInput = new Uint8Array(iv.length + ciphertext.length);
+  macInput.set(iv, 0);
+  macInput.set(ciphertext, iv.length);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, macInput));
+
+  const out = new Uint8Array(4 + 16 + 16 + 32 + ciphertext.length);
+  out.set([65, 71, 89, 49], 0);
+  out.set(salt, 4);
+  out.set(iv, 20);
+  out.set(mac, 36);
+  out.set(ciphertext, 68);
+
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < out.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, out.subarray(i, i + chunk));
+  }
+  return btoa(bin);
 }
 
 async function agyDecryptText(b64Text, password) {
@@ -234,34 +282,79 @@ async function agyFetchAndDecryptText(url, password) {
   return await agyDecryptText(b64, password);
 }
 
+window.__AGY_TREE_CACHE__ = { ts: 0, map: {} };
+
+async function agyFetchLiveFileFromApi(fileName, authCfg, password) {
+  // Fetch the latest main branch tree from the private data repo with cache-busting (0s delay!)
+  const headers = {
+    "Authorization": "token " + authCfg.token,
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  const refUrl = `https://api.github.com/repos/${authCfg.owner}/${authCfg.data_repo}/git/trees/main?_t=${Date.now()}`;
+  const treeResp = await fetch(refUrl, { headers, cache: "no-store" });
+  if (!treeResp.ok) throw new Error("실시간 저장소 조회 실패 (" + treeResp.status + ")");
+  const treeJson = await treeResp.json();
+  const entry = (treeJson.tree || []).find(item => item.path === fileName);
+  if (!entry || !entry.sha) throw new Error("파일을 찾을 수 없습니다: " + fileName);
+
+  // Cache decrypted text by blob SHA so unchanged large files (like db.enc) are not re-downloaded!
+  window.__AGY_BLOB_CACHE__ = window.__AGY_BLOB_CACHE__ || {};
+  if (window.__AGY_BLOB_CACHE__[entry.sha]) {
+    return window.__AGY_BLOB_CACHE__[entry.sha];
+  }
+
+  const blobUrl = `https://api.github.com/repos/${authCfg.owner}/${authCfg.data_repo}/git/blobs/${entry.sha}`;
+  const blobResp = await fetch(blobUrl, { headers });
+  if (!blobResp.ok) throw new Error("Blob 로드 실패 (" + blobResp.status + ")");
+  const blobJson = await blobResp.json();
+  const b64Payload = atob((blobJson.content || "").replace(/\s+/g, ""));
+  const decrypted = await agyDecryptText(b64Payload, password);
+  window.__AGY_BLOB_CACHE__[entry.sha] = decrypted;
+  return decrypted;
+}
+
+async function agyPutLiveFileToApi(fileName, plainText, authCfg, password) {
+  const encryptedB64 = await agyEncryptText(plainText, password);
+  const contentB64 = btoa(encryptedB64);
+  const headers = {
+    "Authorization": "token " + authCfg.token,
+    "Accept": "application/vnd.github+json",
+    "Content-Type": "application/json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  const getUrl = `https://api.github.com/repos/${authCfg.owner}/${authCfg.data_repo}/contents/${fileName}?_t=${Date.now()}`;
+  let oldSha = undefined;
+  try {
+    const gr = await fetch(getUrl, { headers, cache: "no-store" });
+    if (gr.ok) {
+      const gj = await gr.json();
+      oldSha = gj.sha;
+    }
+  } catch (e) {}
+  const body = { message: "Update " + fileName + " from web UI", content: contentB64 };
+  if (oldSha) body.sha = oldSha;
+  await fetch(`https://api.github.com/repos/${authCfg.owner}/${authCfg.data_repo}/contents/${fileName}`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify(body)
+  });
+}
+
 
 async function bootDashboard(pw) {
+  const authStr = await agyFetchAndDecryptText("../auth.enc", pw);
+  const authCfg = JSON.parse(authStr);
   const [appHtml, bundleStr] = await Promise.all([
     agyFetchAndDecryptText("./app.enc", pw),
-    agyFetchAndDecryptText("./state.enc", pw)
+    agyFetchLiveFileFromApi("mspnl_state.enc", authCfg, pw)
   ]);
   const bundle = JSON.parse(bundleStr);
   window.__MSPNL_BUNDLE__ = bundle;
   window.__AGY_PW__ = pw;
-  window.__AGY_DECRYPT_TEXT__ = agyFetchAndDecryptText;
-
-  // Apply any locally saved edits on this browser if newer
-  try {
-    const localState = localStorage.getItem("agy_mspnl_state_override");
-    if (localState) {
-      const parsed = JSON.parse(localState);
-      if (parsed && parsed.updatedAt && (!bundle.state || !bundle.state.updatedAt || parsed.updatedAt > bundle.state.updatedAt)) {
-        bundle.state = parsed;
-      }
-    }
-    const localDraft = localStorage.getItem("agy_mspnl_draft_override");
-    if (localDraft) {
-      const parsedD = JSON.parse(localDraft);
-      if (parsedD && parsedD.savedAt && (!bundle.draft || !bundle.draft.savedAt || parsedD.savedAt > bundle.draft.savedAt)) {
-        bundle.draft = parsedD;
-      }
-    }
-  } catch (e) {}
+  window.__AGY_AUTH__ = authCfg;
+  window.__AGY_FETCH_LIVE__ = agyFetchLiveFileFromApi;
+  window.__AGY_PUT_LIVE__ = agyPutLiveFileToApi;
 
   const origFetch = window.fetch.bind(window);
   window.fetch = async function(input, init) {
@@ -272,9 +365,9 @@ async function bootDashboard(pw) {
       if (method === "POST" && init && init.body) {
         try {
           const bodyObj = JSON.parse(init.body);
-          bodyObj.updatedAt = new Date().toISOString();
           window.__MSPNL_BUNDLE__.state = bodyObj;
           localStorage.setItem("agy_mspnl_state_override", JSON.stringify(bodyObj));
+          await window.__AGY_PUT_LIVE__("mspnl_state.enc", JSON.stringify(window.__MSPNL_BUNDLE__), window.__AGY_AUTH__, window.__AGY_PW__);
         } catch (e) {}
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
@@ -296,6 +389,7 @@ async function bootDashboard(pw) {
         try {
           const bodyObj = JSON.parse(init.body);
           window.__MSPNL_BUNDLE__.krw_cfg = bodyObj;
+          await window.__AGY_PUT_LIVE__("mspnl_state.enc", JSON.stringify(window.__MSPNL_BUNDLE__), window.__AGY_AUTH__, window.__AGY_PW__);
         } catch (e) {}
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
@@ -303,7 +397,7 @@ async function bootDashboard(pw) {
     }
     if (url.includes("/api/bloomberg")) {
       try {
-        const freshStr = await window.__AGY_DECRYPT_TEXT__("./state.enc", window.__AGY_PW__);
+        const freshStr = await window.__AGY_FETCH_LIVE__("mspnl_state.enc", window.__AGY_AUTH__, window.__AGY_PW__);
         const freshBundle = JSON.parse(freshStr);
         if (freshBundle && freshBundle.bloomberg) window.__MSPNL_BUNDLE__.bloomberg = freshBundle.bloomberg;
       } catch (e) {}
@@ -332,7 +426,7 @@ const statusMsg = document.getElementById("statusMsg");
 async function tryUnlock(pw, isAuto) {
   unlockBtn.disabled = true;
   statusMsg.className = "status-msg";
-  statusMsg.textContent = "암호화 데이터를 복호화하는 중입니다...";
+  statusMsg.textContent = "실시간 암호화 데이터를 복호화하는 중입니다...";
   try {
     await bootDashboard(pw);
     if (rememberChk.checked) {
