@@ -196,10 +196,17 @@ async function agyFetchLiveFileFromApi(fileName, authCfg, password) {
     "Accept": "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28"
   };
-  const refUrl = `https://api.github.com/repos/${authCfg.owner}/${authCfg.data_repo}/git/trees/main?_t=${Date.now()}`;
-  const treeResp = await fetch(refUrl, { headers, cache: "no-store" });
-  if (!treeResp.ok) throw new Error("실시간 저장소 조회 실패 (" + treeResp.status + ")");
-  const treeJson = await treeResp.json();
+  const nowMs = Date.now();
+  let treeJson = null;
+  if (window.__AGY_TREE_CACHE__ && (nowMs - window.__AGY_TREE_CACHE__.ts < 2500)) {
+    treeJson = window.__AGY_TREE_CACHE__.data;
+  } else {
+    const refUrl = `https://api.github.com/repos/${authCfg.owner}/${authCfg.data_repo}/git/trees/main?_t=${nowMs}`;
+    const treeResp = await fetch(refUrl, { headers, cache: "no-store" });
+    if (!treeResp.ok) throw new Error("실시간 저장소 조회 실패 (" + treeResp.status + ")");
+    treeJson = await treeResp.json();
+    window.__AGY_TREE_CACHE__ = { ts: nowMs, data: treeJson };
+  }
   const entry = (treeJson.tree || []).find(item => item.path === fileName);
   if (!entry || !entry.sha) throw new Error("파일을 찾을 수 없습니다: " + fileName);
 
@@ -317,14 +324,85 @@ async function agyRenderDecryptedHtml(appHtml) {
 }
 
 
+function agyNormFlowTs(tsStr) {
+  if (!tsStr) return "";
+  const m = String(tsStr).trim().match(/^(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}:\d{2}))?/);
+  if (!m) return String(tsStr).trim();
+  return m[1] + " " + (m[2] || "00:00:00");
+}
+
+function agyIsNewerFlowTs(candTs, curTs) {
+  const c = agyNormFlowTs(candTs);
+  const cur = agyNormFlowTs(curTs);
+  if (!c) return false;
+  if (!cur) return true;
+  return c > cur;
+}
+
+function agyResolveBestFlows(candidates) {
+  let best = null;
+  let bestTs = "";
+  for (const cand of candidates) {
+    if (!cand || !cand.flows || !cand.flows.RP || !cand.flows.PROP || !cand.flows.ELS) continue;
+    const ts = cand.updated_at || "";
+    if (!best || agyIsNewerFlowTs(ts, bestTs)) {
+      best = cand;
+      bestTs = ts;
+    }
+  }
+  return best;
+}
+
 async function bootDashboard(pw) {
   const authStr = await agyFetchAndDecryptText("../auth.enc", pw);
   const authCfg = JSON.parse(authStr);
-  const [appHtml, bundleStr] = await Promise.all([
+  const [appHtml, bundleStr, remoteFlowsStr] = await Promise.all([
     agyFetchAndDecryptText("./app.enc", pw),
-    agyFetchLiveFileFromApi("fxswap_latest.enc", authCfg, pw)
+    agyFetchLiveFileFromApi("fxswap_latest.enc", authCfg, pw),
+    agyFetchLiveFileFromApi("fxswap_flows.enc", authCfg, pw).catch(() => null)
   ]);
   const bundle = JSON.parse(bundleStr);
+  let remoteFlowsObj = null;
+  if (remoteFlowsStr) {
+    try { remoteFlowsObj = JSON.parse(remoteFlowsStr); } catch (e) {}
+  }
+
+  let lsOverrideObj = null;
+  try {
+    const rawOv = localStorage.getItem("agy_fxswap_flows_override");
+    if (rawOv) lsOverrideObj = JSON.parse(rawOv);
+  } catch (e) {}
+
+  let lsV1Obj = null;
+  try {
+    const rawV1 = localStorage.getItem("fx_swap_book_flows_v1");
+    const rawV1Ts = localStorage.getItem("fx_swap_book_flows_updated_at_v1");
+    if (rawV1 && rawV1Ts) {
+      lsV1Obj = { updated_at: rawV1Ts, flows: JSON.parse(rawV1) };
+    }
+  } catch (e) {}
+
+  const bestFlows = agyResolveBestFlows([
+    bundle && bundle.latest ? bundle.latest.book_flows : null,
+    bundle ? bundle.flows : null,
+    remoteFlowsObj,
+    lsOverrideObj,
+    lsV1Obj
+  ]);
+
+  if (bestFlows) {
+    bundle.flows = bestFlows;
+    if (bundle.latest) bundle.latest.book_flows = bestFlows;
+    try {
+      localStorage.setItem("agy_fxswap_flows_override", JSON.stringify(bestFlows));
+      localStorage.setItem("fx_swap_book_flows_v1", JSON.stringify(bestFlows.flows));
+      localStorage.setItem("fx_swap_book_flows_updated_at_v1", bestFlows.updated_at || "");
+    } catch (e) {}
+    if (!remoteFlowsObj || agyIsNewerFlowTs(bestFlows.updated_at, remoteFlowsObj.updated_at)) {
+      agyPutLiveFileToApi("fxswap_flows.enc", JSON.stringify(bestFlows), authCfg, pw).catch(() => {});
+    }
+  }
+
   window.__FXSWAP_BUNDLE__ = bundle;
   window.__AGY_PW__ = pw;
   window.__AGY_AUTH__ = authCfg;
@@ -338,19 +416,55 @@ async function bootDashboard(pw) {
     if (url.includes("/api/flows")) {
       if (method === "POST" && init && init.body) {
         try {
-          window.__FXSWAP_BUNDLE__.flows = JSON.parse(init.body);
-          localStorage.setItem("agy_fxswap_flows_override", init.body);
-          await window.__AGY_PUT_LIVE__("fxswap_latest.enc", JSON.stringify(window.__FXSWAP_BUNDLE__), window.__AGY_AUTH__, window.__AGY_PW__);
+          const posted = JSON.parse(init.body);
+          window.__FXSWAP_BUNDLE__.flows = posted;
+          if (window.__FXSWAP_BUNDLE__.latest) {
+            window.__FXSWAP_BUNDLE__.latest.book_flows = posted;
+          }
+          localStorage.setItem("agy_fxswap_flows_override", JSON.stringify(posted));
+          localStorage.setItem("fx_swap_book_flows_v1", JSON.stringify(posted.flows));
+          localStorage.setItem("fx_swap_book_flows_updated_at_v1", posted.updated_at || "");
+          await window.__AGY_PUT_LIVE__("fxswap_flows.enc", JSON.stringify(posted), window.__AGY_AUTH__, window.__AGY_PW__);
         } catch (e) {}
         return new Response(JSON.stringify({ status: "ok", ...(window.__FXSWAP_BUNDLE__.flows || {}) }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
+      try {
+        const rfStr = await window.__AGY_FETCH_LIVE__("fxswap_flows.enc", window.__AGY_AUTH__, window.__AGY_PW__);
+        const rfObj = JSON.parse(rfStr);
+        const merged = agyResolveBestFlows([window.__FXSWAP_BUNDLE__.flows, rfObj]);
+        if (merged) {
+          window.__FXSWAP_BUNDLE__.flows = merged;
+          if (window.__FXSWAP_BUNDLE__.latest) window.__FXSWAP_BUNDLE__.latest.book_flows = merged;
+        }
+      } catch (e) {}
       return new Response(JSON.stringify(window.__FXSWAP_BUNDLE__.flows || {}), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.includes("/api/latest") || url.includes("/api/refresh") || url.includes("fx_swap_latest.json")) {
       try {
-        const freshStr = await window.__AGY_FETCH_LIVE__("fxswap_latest.enc", window.__AGY_AUTH__, window.__AGY_PW__);
+        const [freshStr, rfStr] = await Promise.all([
+          window.__AGY_FETCH_LIVE__("fxswap_latest.enc", window.__AGY_AUTH__, window.__AGY_PW__),
+          window.__AGY_FETCH_LIVE__("fxswap_flows.enc", window.__AGY_AUTH__, window.__AGY_PW__).catch(() => null)
+        ]);
         const freshBundle = JSON.parse(freshStr);
-        if (freshBundle && freshBundle.latest) window.__FXSWAP_BUNDLE__.latest = freshBundle.latest;
+        let rfObj = null;
+        if (rfStr) {
+          try { rfObj = JSON.parse(rfStr); } catch (e) {}
+        }
+        const mergedFlows = agyResolveBestFlows([
+          window.__FXSWAP_BUNDLE__.flows,
+          rfObj,
+          freshBundle && freshBundle.flows ? freshBundle.flows : null,
+          freshBundle && freshBundle.latest ? freshBundle.latest.book_flows : null
+        ]);
+        if (freshBundle && freshBundle.latest) {
+          window.__FXSWAP_BUNDLE__.latest = freshBundle.latest;
+        }
+        if (mergedFlows) {
+          window.__FXSWAP_BUNDLE__.flows = mergedFlows;
+          if (window.__FXSWAP_BUNDLE__.latest) {
+            window.__FXSWAP_BUNDLE__.latest.book_flows = mergedFlows;
+          }
+        }
       } catch (e) {}
       return new Response(JSON.stringify(window.__FXSWAP_BUNDLE__.latest || {}), { status: 200, headers: { "Content-Type": "application/json" } });
     }
