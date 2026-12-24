@@ -322,16 +322,35 @@ async function agyRenderDecryptedHtml(appHtml) {
 async function bootDashboard(pw) {
   const authStr = await agyFetchAndDecryptText("../auth.enc", pw);
   const authCfg = JSON.parse(authStr);
-  const [appHtml, bundleStr] = await Promise.all([
+  const [appHtml, bundleStr, remoteUserStr] = await Promise.all([
     agyFetchAndDecryptText("./app.enc", pw),
-    agyFetchLiveFileFromApi("mspnl_state.enc", authCfg, pw)
+    agyFetchLiveFileFromApi("mspnl_state.enc", authCfg, pw),
+    agyFetchLiveFileFromApi("mspnl_user.enc", authCfg, pw).catch(() => null)
   ]);
   const bundle = JSON.parse(bundleStr);
+  if (remoteUserStr) {
+    try {
+      const uObj = JSON.parse(remoteUserStr);
+      if (uObj && uObj.state) bundle.state = uObj.state;
+      if (uObj && uObj.draft) bundle.draft = uObj.draft;
+      if (uObj && uObj.krw_cfg) bundle.krw_cfg = uObj.krw_cfg;
+    } catch (e) {}
+  }
   window.__MSPNL_BUNDLE__ = bundle;
   window.__AGY_PW__ = pw;
   window.__AGY_AUTH__ = authCfg;
   window.__AGY_FETCH_LIVE__ = agyFetchLiveFileFromApi;
   window.__AGY_PUT_LIVE__ = agyPutLiveFileToApi;
+
+  async function saveMspnlUserOverlay() {
+    const userPayload = {
+      updated_at: new Date().toISOString(),
+      state: window.__MSPNL_BUNDLE__.state,
+      draft: window.__MSPNL_BUNDLE__.draft,
+      krw_cfg: window.__MSPNL_BUNDLE__.krw_cfg
+    };
+    await window.__AGY_PUT_LIVE__("mspnl_user.enc", JSON.stringify(userPayload), window.__AGY_AUTH__, window.__AGY_PW__);
+  }
 
   const origFetch = window.fetch.bind(window);
   window.fetch = async function(input, init) {
@@ -344,7 +363,7 @@ async function bootDashboard(pw) {
           const bodyObj = JSON.parse(init.body);
           window.__MSPNL_BUNDLE__.state = bodyObj;
           localStorage.setItem("agy_mspnl_state_override", JSON.stringify(bodyObj));
-          await window.__AGY_PUT_LIVE__("mspnl_state.enc", JSON.stringify(window.__MSPNL_BUNDLE__), window.__AGY_AUTH__, window.__AGY_PW__);
+          await saveMspnlUserOverlay();
         } catch (e) {}
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
@@ -366,7 +385,7 @@ async function bootDashboard(pw) {
         try {
           const bodyObj = JSON.parse(init.body);
           window.__MSPNL_BUNDLE__.krw_cfg = bodyObj;
-          await window.__AGY_PUT_LIVE__("mspnl_state.enc", JSON.stringify(window.__MSPNL_BUNDLE__), window.__AGY_AUTH__, window.__AGY_PW__);
+          await saveMspnlUserOverlay();
         } catch (e) {}
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
@@ -377,11 +396,17 @@ async function bootDashboard(pw) {
         const freshStr = await window.__AGY_FETCH_LIVE__("mspnl_state.enc", window.__AGY_AUTH__, window.__AGY_PW__);
         const freshBundle = JSON.parse(freshStr);
         if (freshBundle && freshBundle.bloomberg) window.__MSPNL_BUNDLE__.bloomberg = freshBundle.bloomberg;
+        if (freshBundle && freshBundle.us_treasury) window.__MSPNL_BUNDLE__.us_treasury = freshBundle.us_treasury;
       } catch (e) {}
       const bbg = window.__MSPNL_BUNDLE__.bloomberg || { ok: false, error: "저장된 블룸버그 스냅샷이 없습니다." };
       return new Response(JSON.stringify(bbg), { status: bbg.ok ? 200 : 503, headers: { "Content-Type": "application/json" } });
     }
     if (url.includes("/api/us-treasury-1610")) {
+      try {
+        const freshStr = await window.__AGY_FETCH_LIVE__("mspnl_state.enc", window.__AGY_AUTH__, window.__AGY_PW__);
+        const freshBundle = JSON.parse(freshStr);
+        if (freshBundle && freshBundle.us_treasury) window.__MSPNL_BUNDLE__.us_treasury = freshBundle.us_treasury;
+      } catch (e) {}
       const ust = window.__MSPNL_BUNDLE__.us_treasury || { ok: false, error: "저장된 미국채 스냅샷이 없습니다." };
       return new Response(JSON.stringify(ust), { status: ust.ok ? 200 : 503, headers: { "Content-Type": "application/json" } });
     }
