@@ -322,16 +322,18 @@ async function agyRenderDecryptedHtml(appHtml) {
 async function bootDashboard(pw) {
   const authStr = await agyFetchAndDecryptText("../auth.enc", pw);
   const authCfg = JSON.parse(authStr);
-  const [appHtml, chatJsonStr, dbJsonStr] = await Promise.all([
+  const [appHtml, chatJsonStr, dbJsonStr, sconJsonStr] = await Promise.all([
     agyFetchAndDecryptText("./app.enc", pw),
     agyFetchLiveFileFromApi("kbond_chat.enc", authCfg, pw),
-    agyFetchLiveFileFromApi("kbond_db.enc", authCfg, pw)
+    agyFetchLiveFileFromApi("kbond_db.enc", authCfg, pw),
+    agyFetchLiveFileFromApi("kbond_scon.enc", authCfg, pw).catch(() => null)
   ]);
   const chatObj = JSON.parse(chatJsonStr);
   const dbObj = JSON.parse(dbJsonStr);
+  const sconObj = sconJsonStr ? JSON.parse(sconJsonStr) : null;
   try { localStorage.setItem("kbond_chat_pw_v1", pw); } catch (e) {}
 
-  window.__KBOND_LIVE__ = { chat: chatObj, db: dbObj };
+  window.__KBOND_LIVE__ = { chat: chatObj, db: dbObj, scon: sconObj };
   window.__AGY_PW__ = pw;
   window.__AGY_AUTH__ = authCfg;
   window.__AGY_FETCH_LIVE__ = agyFetchLiveFileFromApi;
@@ -355,6 +357,13 @@ async function bootDashboard(pw) {
         window.__KBOND_LIVE__.db = JSON.parse(freshDbStr);
       } catch (e) {}
       return new Response(JSON.stringify(window.__KBOND_LIVE__.db), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url.includes("/api/scon")) {
+      try {
+        const freshSconStr = await window.__AGY_FETCH_LIVE__("kbond_scon.enc", window.__AGY_AUTH__, window.__AGY_PW__);
+        window.__KBOND_LIVE__.scon = JSON.parse(freshSconStr);
+      } catch (e) {}
+      return new Response(JSON.stringify(window.__KBOND_LIVE__.scon || { ok: false }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.includes("/api/pw")) {
       return new Response(JSON.stringify({ ok: true, chat_pw: pw }), { status: 200, headers: { "Content-Type": "application/json" } });
