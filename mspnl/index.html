@@ -331,25 +331,78 @@ async function bootDashboard(pw) {
   if (remoteUserStr) {
     try {
       const uObj = JSON.parse(remoteUserStr);
-      if (uObj && uObj.state) bundle.state = uObj.state;
-      if (uObj && uObj.draft) bundle.draft = uObj.draft;
+      if (uObj && uObj.state && typeof uObj.state === "object") {
+        bundle.state = Object.assign({}, bundle.state || {}, uObj.state);
+      }
+      if (uObj && uObj.draft) {
+        const bTs = (bundle.draft && bundle.draft.updatedAt) ? String(bundle.draft.updatedAt) : "";
+        const uTs = uObj.draft.updatedAt ? String(uObj.draft.updatedAt) : "";
+        if (!bTs || (uTs && uTs >= bTs)) bundle.draft = uObj.draft;
+      }
       if (uObj && uObj.krw_cfg) bundle.krw_cfg = uObj.krw_cfg;
     } catch (e) {}
   }
+  // 브라우저 로컬 최신 작업본(localStorage)이 서버 번들보다 최신이면 반드시 우선 복원 (F5 유실 방지)
+  try {
+    const locStateRaw = localStorage.getItem("agy_mspnl_state_override");
+    if (locStateRaw) {
+      const locState = JSON.parse(locStateRaw);
+      if (locState && typeof locState === "object") {
+        if (!bundle.state || typeof bundle.state !== "object") bundle.state = {};
+        Object.keys(locState).forEach((dt) => {
+          const lTs = (locState[dt] && locState[dt].savedAt) ? String(locState[dt].savedAt) : "";
+          const bTs = (bundle.state[dt] && bundle.state[dt].savedAt) ? String(bundle.state[dt].savedAt) : "";
+          if (!bundle.state[dt] || (lTs && lTs > bTs)) bundle.state[dt] = locState[dt];
+        });
+      }
+    }
+  } catch (e) {}
+  try {
+    const locDraftRaw = localStorage.getItem("agy_mspnl_draft_override") || localStorage.getItem("desk_pnl_v3_draft");
+    if (locDraftRaw) {
+      const locDraft = JSON.parse(locDraftRaw);
+      if (locDraft && locDraft.state) {
+        const lTs = locDraft.updatedAt ? String(locDraft.updatedAt) : "";
+        const bTs = (bundle.draft && bundle.draft.updatedAt) ? String(bundle.draft.updatedAt) : "";
+        if (!bTs || (lTs && lTs > bTs)) bundle.draft = locDraft;
+      }
+    }
+  } catch (e) {}
   window.__MSPNL_BUNDLE__ = bundle;
   window.__AGY_PW__ = pw;
   window.__AGY_AUTH__ = authCfg;
   window.__AGY_FETCH_LIVE__ = agyFetchLiveFileFromApi;
   window.__AGY_PUT_LIVE__ = agyPutLiveFileToApi;
 
+  let __draftPushTimer = null;
+  let __overlayPushInFlight = false;
+  let __overlayPushQueued = false;
+
   async function saveMspnlUserOverlay() {
-    const userPayload = {
-      updated_at: new Date().toISOString(),
-      state: window.__MSPNL_BUNDLE__.state,
-      draft: window.__MSPNL_BUNDLE__.draft,
-      krw_cfg: window.__MSPNL_BUNDLE__.krw_cfg
-    };
-    await window.__AGY_PUT_LIVE__("mspnl_user.enc", JSON.stringify(userPayload), window.__AGY_AUTH__, window.__AGY_PW__);
+    if (__overlayPushInFlight) { __overlayPushQueued = true; return; }
+    __overlayPushInFlight = true;
+    try {
+      const userPayload = {
+        updated_at: new Date().toISOString(),
+        state: window.__MSPNL_BUNDLE__.state,
+        draft: window.__MSPNL_BUNDLE__.draft,
+        krw_cfg: window.__MSPNL_BUNDLE__.krw_cfg
+      };
+      await window.__AGY_PUT_LIVE__("mspnl_user.enc", JSON.stringify(userPayload), window.__AGY_AUTH__, window.__AGY_PW__);
+    } finally {
+      __overlayPushInFlight = false;
+      if (__overlayPushQueued) {
+        __overlayPushQueued = false;
+        setTimeout(() => { saveMspnlUserOverlay().catch(() => {}); }, 800);
+      }
+    }
+  }
+
+  function scheduleRemoteDraftSync() {
+    clearTimeout(__draftPushTimer);
+    __draftPushTimer = setTimeout(() => {
+      saveMspnlUserOverlay().catch(() => {});
+    }, 2500);
   }
 
   const origFetch = window.fetch.bind(window);
@@ -363,6 +416,7 @@ async function bootDashboard(pw) {
           const bodyObj = JSON.parse(init.body);
           window.__MSPNL_BUNDLE__.state = bodyObj;
           localStorage.setItem("agy_mspnl_state_override", JSON.stringify(bodyObj));
+          clearTimeout(__draftPushTimer);
           await saveMspnlUserOverlay();
         } catch (e) {}
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -375,6 +429,7 @@ async function bootDashboard(pw) {
           const bodyObj = JSON.parse(init.body);
           window.__MSPNL_BUNDLE__.draft = bodyObj;
           localStorage.setItem("agy_mspnl_draft_override", JSON.stringify(bodyObj));
+          scheduleRemoteDraftSync();
         } catch (e) {}
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
